@@ -4,17 +4,18 @@ import cv2
 import customtkinter as ctk
 from PIL import Image, ImageTk
 import os
+import re
 
 # ---------- Depth Limits ----------
-MIN_DIST = 0.3
-MAX_DIST = 2.0
+MIN_DIST = 0.1
+MAX_DIST = 10.0
 
 # ---------- RealSense Setup ----------
 pipeline = rs.pipeline()
 config = rs.config()
 
-config.enable_stream(rs.stream.color, 640, 480, rs.format.bgr8, 30)
-config.enable_stream(rs.stream.depth, 640, 480, rs.format.z16, 30)
+config.enable_stream(rs.stream.color, 1280, 720, rs.format.bgr8, 30)
+config.enable_stream(rs.stream.depth, 1280, 720, rs.format.z16, 30)
 
 profile = pipeline.start(config)
 align = rs.align(rs.stream.color)
@@ -27,7 +28,7 @@ ctk.set_appearance_mode("dark")
 ctk.set_default_color_theme("blue")
 
 root = ctk.CTk()
-root.geometry("800x720")
+root.geometry("1400x960")
 root.title("RealSense Dataset Capture")
 
 # ---------- Variables ----------
@@ -44,6 +45,25 @@ latest_color      = None
 latest_depth      = None
 
 ROOT_DIR = os.getcwd()
+
+def get_next_sequence():
+    save_path = get_save_path()
+    color_dir = os.path.join(save_path, "color")
+
+    if not os.path.exists(color_dir):
+        return "0001"
+
+    max_seq = 0
+
+    for file in os.listdir(color_dir):
+        if file.endswith(".jpg"):
+            match = re.search(r'_(\d{4})\.jpg$', file)
+            if match:
+                num = int(match.group(1))
+                if num > max_seq:
+                    max_seq = num
+
+    return str(max_seq + 1).zfill(4)
 
 def get_save_path():
     return os.path.join(ROOT_DIR, path1_var.get().strip(), path2_var.get().strip())
@@ -104,7 +124,6 @@ ctk.CTkLabel(path_frame, text="/ → color/  depth_raw/").grid(row=1, column=4, 
 path_label = ctk.CTkLabel(path_frame, text="", font=("Courier", 11), anchor="w", justify="left")
 path_label.grid(row=2, column=0, columnspan=6, padx=10, pady=(2, 6), sticky="w")
 
-# Live preview as user types
 path1_var.trace_add("write", lambda *_: update_path_label())
 path2_var.trace_add("write", lambda *_: update_path_label())
 update_path_label()
@@ -135,9 +154,13 @@ def toggle_camera_mode():
     if camera_mode:
         for w in disabled_widgets:
             w.configure(state="disabled")
+
+        sequence_var.set(get_next_sequence())
+
         camera_toggle.configure(text="Camera Mode ON")
         mode_label.configure(text="Mode: Camera Capture")
         root.focus_set()
+        
     else:
         for w in disabled_widgets:
             w.configure(state="normal")
@@ -171,6 +194,28 @@ def track_distance(depth_meters):
         distance_category = "far"
 
     return dist, distance_category, cx, cy
+
+# ---------- Lighting Detection ----------
+def lightnessDetection(color_image):
+    gray = cv2.cvtColor(color_image, cv2.COLOR_BGR2GRAY)
+    brightness = np.mean(gray)
+
+    # Adjusted thresholds
+    DIM_THRESHOLD = 80
+    WELL_THRESHOLD = 120
+
+    # Get previous lighting state
+    current = lighting_var.get()
+
+    if brightness < DIM_THRESHOLD:
+        lighting = "dim"
+    elif brightness > WELL_THRESHOLD:
+        lighting = "well"
+    else:
+        # stay in previous state to avoid flickering
+        lighting = current
+
+    return lighting, brightness
 
 # ---------- Capture ----------
 def capture_image(event=None):
@@ -226,18 +271,25 @@ def update_frame():
     color_image = np.asanyarray(color_frame.get_data())
     depth_image = np.asanyarray(depth_frame.get_data())
 
-    # Store clean frames for saving (no overlays)
+    # Lighting detection
+    lighting, brightness = lightnessDetection(color_image)
+    lighting_var.set(lighting)
+
     latest_color = color_image.copy()
     latest_depth = depth_image
 
     depth_meters = depth_image * depth_scale
     dist, status, cx, cy = track_distance(depth_meters)
 
-    # Draw overlays on display copy only
     display = color_image.copy()
     draw_crosshair(display, cx, cy)
+
     cv2.putText(display, f"{dist:.2f}m", (cx + 10, cy - 10),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
+
+    cv2.putText(display, f"Light: {lighting} ({brightness:.0f})",
+                (10, 30), cv2.FONT_HERSHEY_SIMPLEX,
+                0.7, (0, 255, 255), 2)
 
     distance_label.configure(text=f"Distance: {dist:.2f} m")
     status_label.configure(text=f"Category: {status}")
